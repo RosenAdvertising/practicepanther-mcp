@@ -1,26 +1,12 @@
-"""Daybreak review probes at the registered MCP or real setup/storage boundary."""
+"""Daybreak review probes at the setup, storage, and verification boundaries."""
 
-import asyncio
 import os
 import stat
 from unittest.mock import Mock
 
 import pytest
-from mcp.types import CallToolRequestParams
 
-from practicepanther_mcp import credentials, server
-
-
-def invoke(name, arguments):
-    return asyncio.run(
-        server.mcp._handle_call_tool(
-            None, CallToolRequestParams(name=name, arguments=arguments)
-        )
-    )
-
-
-def text(result):
-    return " ".join(part.text for part in result.content if hasattr(part, "text"))
+from practicepanther_mcp import credentials
 
 
 @pytest.mark.parametrize("existing", [False, True])
