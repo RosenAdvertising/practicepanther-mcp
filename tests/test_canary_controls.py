@@ -7,6 +7,7 @@ import logging
 from typing import Any
 
 import pytest
+from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
 
 from conftest import DummyResponse
@@ -63,7 +64,7 @@ def test_paginated_list_tools_reject_out_of_range_top(
         tool = server.mcp._tool_manager.get_tool(tool_name)
         assert tool is not None
         with pytest.raises(ToolError, match="validation error"):
-            await tool.run({"top": top}, None)
+            await tool.run({"top": top}, Context(mcp_server=server.mcp))
 
     asyncio.run(run_tool())
 

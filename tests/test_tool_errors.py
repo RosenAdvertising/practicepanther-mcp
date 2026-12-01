@@ -2,23 +2,31 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, cast
+from typing import Any
 
 import pytest
 import requests
 from conftest import DummyResponse
+from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp_types import CallToolRequestParams
+from mcp.shared.exceptions import MCPError
+from mcp_types import CallToolResult, TextContent
 
 
-def _call(name: str, arguments: dict):
+def _call(name: str, arguments: dict[str, Any]) -> CallToolResult:
     from practicepanther_mcp.server import mcp
 
-    return asyncio.run(
-        mcp._handle_call_tool(
-            cast(Any, None), CallToolRequestParams(name=name, arguments=arguments)
-        )
-    )
+    async def call() -> CallToolResult:
+        async with Client(mcp, cache=None) as client:
+            return await client.call_tool(name, arguments)
+
+    return asyncio.run(call())
+
+
+def _first_text(result: CallToolResult) -> str:
+    content = result.content[0]
+    assert isinstance(content, TextContent)
+    return content.text
 
 
 def test_missing_credentials_is_actionable_and_error(token_env, monkeypatch):
@@ -37,7 +45,7 @@ def test_missing_credentials_is_actionable_and_error(token_env, monkeypatch):
     result = _call("get_current_user", {})
     assert result.is_error is True
     assert (
-        result.content[0].text
+        _first_text(result)
         == "PracticePanther credentials are missing. Set PP_CLIENT_ID, PP_CLIENT_SECRET, PP_ACCESS_TOKEN, and PP_REFRESH_TOKEN, or run: practicepanther-mcp-setup"
     )
 
@@ -80,8 +88,8 @@ def test_http_status_classification_reaches_tool_result(
     finally:
         monkeypatch.undo()
     assert result.is_error is True
-    assert result.content[0].text == expected
-    assert "SENSITIVE_TOKEN" not in result.content[0].text
+    assert _first_text(result) == expected
+    assert "SENSITIVE_TOKEN" not in _first_text(result)
 
 
 def test_rate_limit_retry_after_is_capped_and_arbitrary_text_hidden(
@@ -98,16 +106,16 @@ def test_rate_limit_retry_after_is_capped_and_arbitrary_text_hidden(
     result = _call("get_current_user", {})
     assert result.is_error is True
     assert (
-        result.content[0].text
+        _first_text(result)
         == "PracticePanther rate limit reached. Retry after 8 seconds."
     )
-    assert "SECRET" not in result.content[0].text
+    assert "SECRET" not in _first_text(result)
 
 
 def test_argument_validation_uses_schema_name_not_attacker_key():
     sentinel = "ARGUMENT_SECRET_VALUE"
     result = _call("list_accounts", {"top": sentinel, "attacker_key": sentinel})
-    text = result.content[0].text
+    text = _first_text(result)
     assert result.is_error is True
     assert text == "Invalid argument 'top'; expected integer from 1 to 200."
     assert "attacker_key" not in text and sentinel not in text
@@ -133,7 +141,7 @@ def test_unknown_exception_is_masked_and_not_logged(caplog, monkeypatch):
     caplog.set_level(logging.INFO)
     result = _call("get_current_user", {})
     assert result.is_error is True
-    assert result.content[0].text == "Error executing tool get_current_user"
+    assert _first_text(result) == "Error executing tool get_current_user"
     assert sentinel not in caplog.text
     assert "Traceback" not in caplog.text
 
@@ -167,7 +175,7 @@ def test_vendor_reason_codes_and_malformed_payloads(
     monkeypatch.setattr(server, "_client", lambda: client)
     result = _call("get_current_user", {})
     assert result.is_error is True
-    assert result.content[0].text == expected
+    assert _first_text(result) == expected
 
 
 @pytest.mark.parametrize(
@@ -201,7 +209,7 @@ def test_oauth_refresh_classifies_provider_failure(
     monkeypatch.setattr(server, "_client", lambda: client)
     result = _call("get_current_user", {})
     assert result.is_error is True
-    assert result.content[0].text == expected
+    assert _first_text(result) == expected
 
 
 def test_repeated_invalid_grant_requires_reauthorization(client, monkeypatch):
@@ -221,7 +229,7 @@ def test_repeated_invalid_grant_requires_reauthorization(client, monkeypatch):
     result = _call("get_current_user", {})
     assert result.is_error is True
     assert (
-        result.content[0].text
+        _first_text(result)
         == "PracticePanther authorization was rejected. Re-run setup with: practicepanther-mcp-setup"
     )
 
@@ -252,7 +260,7 @@ def test_transport_and_unknown_errors(client, monkeypatch, caplog, error, expect
     caplog.set_level(logging.INFO)
     result = _call("get_current_user", {})
     assert result.is_error is True
-    assert result.content[0].text == expected
+    assert _first_text(result) == expected
     assert "PRIVATE" not in caplog.text
     assert "Traceback" not in caplog.text
 
@@ -267,7 +275,7 @@ def test_transport_and_unknown_errors(client, monkeypatch, caplog, error, expect
 def test_range_guidance(arguments, expected):
     result = _call("list_accounts", arguments)
     assert result.is_error is True
-    assert result.content[0].text == expected
+    assert _first_text(result) == expected
 
 
 def test_local_enum_validation_is_actionable(client, monkeypatch):
@@ -277,7 +285,7 @@ def test_local_enum_validation_is_actionable(client, monkeypatch):
     result = _call("create_task", {"subject": "test", "priority": "PRIVATE"})
     assert result.is_error is True
     assert (
-        result.content[0].text
+        _first_text(result)
         == "Invalid argument 'priority'; expected one of: High, Low, Medium."
     )
 
@@ -297,7 +305,7 @@ def test_numeric_retry_hints_are_bounded(client, monkeypatch, header, seconds):
     result = _call("get_current_user", {})
     assert result.is_error is True
     assert (
-        result.content[0].text
+        _first_text(result)
         == f"PracticePanther rate limit reached. Retry after {seconds} seconds."
     )
 
@@ -325,7 +333,7 @@ def test_retry_after_aggregate_wait_is_capped_without_shortening_hint(
     )
     assert result.is_error is True
     assert (
-        result.content[0].text
+        _first_text(result)
         == "PracticePanther rate limit reached. Retry after 35 seconds."
     )
     assert sleeps == [35.0]
@@ -357,7 +365,7 @@ def test_invalid_json_response_has_safe_reason(client, monkeypatch, caplog):
     result = _call("get_current_user", {})
     assert result.is_error is True
     assert (
-        result.content[0].text
+        _first_text(result)
         == "PracticePanther request failed (HTTP 200: response was not valid JSON)."
     )
     assert "PRIVATE" not in caplog.text
@@ -372,10 +380,10 @@ def test_malformed_success_envelope_is_safe_tool_error(client, monkeypatch, body
     result = _call("get_current_user", {})
     assert result.is_error is True
     assert (
-        result.content[0].text
+        _first_text(result)
         == "PracticePanther request failed (HTTP 200: response had an invalid format)."
     )
-    assert "VENDOR_PROSE_SENTINEL" not in result.content[0].text
+    assert "VENDOR_PROSE_SENTINEL" not in _first_text(result)
 
 
 def test_empty_failure_body_is_not_reported_as_success(client):
@@ -392,10 +400,10 @@ def test_empty_failure_body_is_not_reported_as_success(client):
         monkeypatch.undo()
     assert result.is_error is True
     assert (
-        result.content[0].text
+        _first_text(result)
         == "PracticePanther request failed (HTTP 500: request rejected)."
     )
-    assert "PRIVATE_EMPTY_BODY_SENTINEL" not in result.content[0].text
+    assert "PRIVATE_EMPTY_BODY_SENTINEL" not in _first_text(result)
 
 
 @pytest.mark.parametrize(
@@ -413,19 +421,17 @@ def test_write_transport_error_warns_outcome_is_unknown(client, monkeypatch, err
         if isinstance(error, requests.Timeout)
         else "Could not connect to PracticePanther."
     )
-    assert result.content[0].text == (
+    assert _first_text(result) == (
         expected_prefix
         + " The outcome of this write is unknown; check whether it completed before retrying."
     )
-    assert "hidden" not in result.content[0].text
+    assert "hidden" not in _first_text(result)
 
 
 def test_resource_unknown_failure_is_masked_before_sdk_logging(
     token_env, monkeypatch, caplog
 ):
     import logging
-
-    from mcp_types import ReadResourceRequestParams
 
     from practicepanther_mcp.server import mcp
 
@@ -436,14 +442,16 @@ def test_resource_unknown_failure_is_masked_before_sdk_logging(
 
     monkeypatch.setattr("practicepanther_mcp.server._client", fail)
     caplog.set_level(logging.INFO)
-    with pytest.raises(Exception) as caught:
-        asyncio.run(
-            mcp._handle_read_resource(
-                cast(Any, None),
-                ReadResourceRequestParams(uri="practicepanther://users"),
-            )
-        )
-    assert sentinel not in str(caught.value)
+
+    async def read_failure() -> MCPError:
+        async with Client(mcp, cache=None) as client:
+            with pytest.raises(
+                MCPError, match=r"PracticePanther resource read failed\."
+            ) as caught:
+                await client.read_resource("practicepanther://users")
+        return caught.value
+
+    assert sentinel not in str(asyncio.run(read_failure()))
     assert sentinel not in caplog.text
     assert "Traceback" not in caplog.text
 
@@ -561,7 +569,7 @@ def test_unexpected_outer_exception_does_not_expose_safe_cause(monkeypatch):
     monkeypatch.setattr(server, "_client", fail)
     result = _call("get_current_user", {})
     assert result.is_error is True
-    assert result.content[0].text == "Error executing tool get_current_user"
+    assert _first_text(result) == "Error executing tool get_current_user"
 
 
 @pytest.mark.parametrize("failure", [requests.Timeout, requests.ConnectionError])
