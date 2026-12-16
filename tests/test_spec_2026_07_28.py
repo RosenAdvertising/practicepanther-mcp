@@ -168,6 +168,9 @@ def test_cacheable_results_are_complete_private_and_deterministic() -> None:
     assert [item["uri"] for item in resources["resources"]] == [
         "practicepanther://users",
         "practicepanther://reference-data",
+        "practicepanther://capabilities",
+        "practicepanther://guide/workflows",
+        "practicepanther://reference/safety",
         "practicepanther://security-notes",
     ]
     assert templates["resourceTemplates"] == []

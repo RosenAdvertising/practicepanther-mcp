@@ -46,7 +46,7 @@ def test_missing_credentials_is_actionable_and_error(token_env, monkeypatch):
     assert result.is_error is True
     assert (
         _first_text(result)
-        == "PracticePanther credentials are missing. Set PP_CLIENT_ID, PP_CLIENT_SECRET, PP_ACCESS_TOKEN, and PP_REFRESH_TOKEN, or run: practicepanther-mcp-setup"
+        == "AUTH_FAILED: PracticePanther credentials are missing. Set PP_CLIENT_ID, PP_CLIENT_SECRET, PP_ACCESS_TOKEN and PP_REFRESH_TOKEN, or run practicepanther-mcp-setup."
     )
 
 
@@ -56,22 +56,22 @@ def test_missing_credentials_is_actionable_and_error(token_env, monkeypatch):
         (
             401,
             {"error": "unauthorized"},
-            "PracticePanther authorization was rejected. Re-run setup with: practicepanther-mcp-setup",
+            "AUTH_FAILED: PracticePanther authorization was rejected. Run practicepanther-mcp-setup again before retrying.",
         ),
         (
             403,
             {"error": "forbidden"},
-            "PracticePanther access denied: the connected account lacks permission for this action (or the authorization expired; re-run practicepanther-mcp-setup if so).",
+            "PERMISSION_DENIED: The connected PracticePanther account lacks permission for this action. Ask a firm administrator for access, or run practicepanther-mcp-setup again if the authorization expired.",
         ),
         (
             404,
             {"error": "not_found"},
-            "PracticePanther record was not found (HTTP 404). Check the record ID.",
+            "NOT_FOUND: PracticePanther has no record for that ID (HTTP 404). Call list_users to find a valid ID.",
         ),
         (
             503,
             {"error": "SENSITIVE_TOKEN https://attacker.invalid PII"},
-            "PracticePanther request failed (HTTP 503: request rejected).",
+            "UPSTREAM_ERROR: PracticePanther request failed (HTTP 503, request rejected). Retry later, and check whether a write completed before repeating it.",
         ),
     ],
 )
@@ -107,7 +107,7 @@ def test_rate_limit_retry_after_is_capped_and_arbitrary_text_hidden(
     assert result.is_error is True
     assert (
         _first_text(result)
-        == "PracticePanther rate limit reached. Retry after 8 seconds."
+        == "RATE_LIMITED: PracticePanther rate limit reached after 3 automatic retries. Wait 8 seconds before retrying."
     )
     assert "SECRET" not in _first_text(result)
 
@@ -117,7 +117,10 @@ def test_argument_validation_uses_schema_name_not_attacker_key():
     result = _call("list_accounts", {"top": sentinel, "attacker_key": sentinel})
     text = _first_text(result)
     assert result.is_error is True
-    assert text == "Invalid argument 'top'; expected integer from 1 to 200."
+    assert (
+        text
+        == "VALIDATION_ERROR: Invalid argument 'top'. Expected integer from 1 to 200."
+    )
     assert "attacker_key" not in text and sentinel not in text
 
 
@@ -152,17 +155,17 @@ def test_unknown_exception_is_masked_and_not_logged(caplog, monkeypatch):
         (
             422,
             {"error": {"code": "validation_error", "message": "PRIVATE"}},
-            "PracticePanther request failed (HTTP 422: invalid request).",
+            "VALIDATION_ERROR: PracticePanther rejected the request values (HTTP 422). Check IDs, dates and choices against the tool schema before retrying.",
         ),
         (
             400,
             ["PRIVATE"],
-            "PracticePanther request failed (HTTP 400: request rejected).",
+            "VALIDATION_ERROR: PracticePanther rejected the request values (HTTP 400). Check IDs, dates and choices against the tool schema before retrying.",
         ),
         (
             503,
             {"code": ["PRIVATE"]},
-            "PracticePanther request failed (HTTP 503: request rejected).",
+            "UPSTREAM_ERROR: PracticePanther request failed (HTTP 503, request rejected). Retry later, and check whether a write completed before repeating it.",
         ),
     ],
 )
@@ -183,10 +186,16 @@ def test_vendor_reason_codes_and_malformed_payloads(
     [
         (
             400,
-            "PracticePanther authorization failed. Re-run setup with: practicepanther-mcp-setup",
+            "AUTH_FAILED: PracticePanther authorization failed. Run practicepanther-mcp-setup again before retrying.",
         ),
-        (429, "PracticePanther rate limit reached. Retry after 11 seconds."),
-        (503, "PracticePanther request failed (HTTP 503: service unavailable)."),
+        (
+            429,
+            "RATE_LIMITED: PracticePanther rate limit reached and this request was not retried automatically. Wait 11 seconds before retrying.",
+        ),
+        (
+            503,
+            "UPSTREAM_ERROR: PracticePanther request failed (HTTP 503, service unavailable). Retry later, and check whether a write completed before repeating it.",
+        ),
     ],
 )
 def test_oauth_refresh_classifies_provider_failure(
@@ -230,7 +239,7 @@ def test_repeated_invalid_grant_requires_reauthorization(client, monkeypatch):
     assert result.is_error is True
     assert (
         _first_text(result)
-        == "PracticePanther authorization was rejected. Re-run setup with: practicepanther-mcp-setup"
+        == "AUTH_FAILED: PracticePanther authorization was rejected. Run practicepanther-mcp-setup again before retrying."
     )
 
 
@@ -239,11 +248,11 @@ def test_repeated_invalid_grant_requires_reauthorization(client, monkeypatch):
     [
         (
             requests.Timeout("PRIVATE"),
-            "PracticePanther request timed out. This read can be retried.",
+            "TIMEOUT: PracticePanther request timed out. This read can be retried.",
         ),
         (
             requests.ConnectionError("PRIVATE"),
-            "Could not connect to PracticePanther. This read can be retried.",
+            "UPSTREAM_ERROR: Could not connect to PracticePanther. This read can be retried.",
         ),
         (ValueError("PRIVATE"), "Error executing tool get_current_user"),
         (ToolError("PRIVATE"), "Error executing tool get_current_user"),
@@ -268,8 +277,14 @@ def test_transport_and_unknown_errors(client, monkeypatch, caplog, error, expect
 @pytest.mark.parametrize(
     ("arguments", "expected"),
     [
-        ({"top": 201}, "Invalid argument 'top'; expected integer from 1 to 200."),
-        ({"skip": -1}, "Invalid argument 'skip'; expected integer >= 0."),
+        (
+            {"top": 201},
+            "VALIDATION_ERROR: Invalid argument 'top'. Expected integer from 1 to 200.",
+        ),
+        (
+            {"skip": -1},
+            "VALIDATION_ERROR: Invalid argument 'skip'. Expected integer >= 0.",
+        ),
     ],
 )
 def test_range_guidance(arguments, expected):
@@ -286,14 +301,20 @@ def test_local_enum_validation_is_actionable(client, monkeypatch):
     assert result.is_error is True
     assert (
         _first_text(result)
-        == "Invalid argument 'priority'; expected one of: High, Low, Medium."
+        == "VALIDATION_ERROR: Invalid argument 'priority'. Expected one of Low, Medium, High."
     )
 
 
 @pytest.mark.parametrize(
-    ("header", "seconds"), [("90", "90"), ("NaN", "8"), ("-2", "0"), ("1.5", "1.5")]
+    ("header", "seconds", "retried"),
+    [
+        ("90", "90", "and this request was not retried automatically"),
+        ("NaN", "8", "after 3 automatic retries"),
+        ("-2", "0", "after 3 automatic retries"),
+        ("1.5", "1.5", "after 3 automatic retries"),
+    ],
 )
-def test_numeric_retry_hints_are_bounded(client, monkeypatch, header, seconds):
+def test_numeric_retry_hints_are_bounded(client, monkeypatch, header, seconds, retried):
     import practicepanther_mcp.client as client_module
     from practicepanther_mcp import server
 
@@ -306,7 +327,7 @@ def test_numeric_retry_hints_are_bounded(client, monkeypatch, header, seconds):
     assert result.is_error is True
     assert (
         _first_text(result)
-        == f"PracticePanther rate limit reached. Retry after {seconds} seconds."
+        == f"RATE_LIMITED: PracticePanther rate limit reached {retried}. Wait {seconds} seconds before retrying."
     )
 
 
@@ -334,7 +355,7 @@ def test_retry_after_aggregate_wait_is_capped_without_shortening_hint(
     assert result.is_error is True
     assert (
         _first_text(result)
-        == "PracticePanther rate limit reached. Retry after 35 seconds."
+        == "RATE_LIMITED: PracticePanther rate limit reached and this request was not retried automatically. Wait 35 seconds before retrying."
     )
     assert sleeps == [35.0]
     assert len(calls) == 3
@@ -366,7 +387,7 @@ def test_invalid_json_response_has_safe_reason(client, monkeypatch, caplog):
     assert result.is_error is True
     assert (
         _first_text(result)
-        == "PracticePanther request failed (HTTP 200: response was not valid JSON)."
+        == "UPSTREAM_ERROR: PracticePanther returned a response that was not valid JSON (HTTP 200). Retry later, and check whether a write completed before repeating it."
     )
     assert "PRIVATE" not in caplog.text
 
@@ -381,7 +402,7 @@ def test_malformed_success_envelope_is_safe_tool_error(client, monkeypatch, body
     assert result.is_error is True
     assert (
         _first_text(result)
-        == "PracticePanther request failed (HTTP 200: response had an invalid format)."
+        == "UPSTREAM_ERROR: PracticePanther returned a response in an unexpected format (HTTP 200). Retry later, and check whether a write completed before repeating it."
     )
     assert "VENDOR_PROSE_SENTINEL" not in _first_text(result)
 
@@ -401,7 +422,7 @@ def test_empty_failure_body_is_not_reported_as_success(client):
     assert result.is_error is True
     assert (
         _first_text(result)
-        == "PracticePanther request failed (HTTP 500: request rejected)."
+        == "UPSTREAM_ERROR: PracticePanther request failed (HTTP 500, request rejected). Retry later, and check whether a write completed before repeating it."
     )
     assert "PRIVATE_EMPTY_BODY_SENTINEL" not in _first_text(result)
 
@@ -417,9 +438,9 @@ def test_write_transport_error_warns_outcome_is_unknown(client, monkeypatch, err
     result = _call("create_account", {"display_name": "Example"})
     assert result.is_error is True
     expected_prefix = (
-        "PracticePanther request timed out."
+        "TIMEOUT: PracticePanther request timed out."
         if isinstance(error, requests.Timeout)
-        else "Could not connect to PracticePanther."
+        else "UPSTREAM_ERROR: Could not connect to PracticePanther."
     )
     assert _first_text(result) == (
         expected_prefix

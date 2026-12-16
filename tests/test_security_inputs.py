@@ -1,4 +1,4 @@
-"""Daybreak review probes at the setup, storage, and verification boundaries."""
+"""Security probes at the setup, storage, and verification boundaries."""
 
 import os
 import stat

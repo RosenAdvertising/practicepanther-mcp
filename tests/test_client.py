@@ -179,7 +179,8 @@ def test_refresh_failure_raises_rerun_setup_error(client, monkeypatch):
 
     with pytest.raises(RuntimeError, match="practicepanther-mcp-setup") as exc:
         client.get("/users/me")
-    assert "Re-run setup with: practicepanther-mcp-setup" in str(exc.value)
+    assert str(exc.value).startswith("AUTH_FAILED: ")
+    assert "Run practicepanther-mcp-setup again" in str(exc.value)
 
 
 def test_fetch_merge_put_overlay_logic(client):
