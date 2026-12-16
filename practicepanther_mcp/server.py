@@ -55,24 +55,24 @@ UNAVAILABLE: frozenset[str] = frozenset()
 
 # Standard MCP tool annotations. Every tool sets all four hints explicitly.
 READ = ToolAnnotations(
-    readOnlyHint=True,
-    destructiveHint=False,
-    idempotentHint=True,
-    openWorldHint=True,
+    read_only_hint=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=True,
 )
 # Adds a record. A repeated call adds another one.
 CREATE = ToolAnnotations(
-    readOnlyHint=False,
-    destructiveHint=False,
-    idempotentHint=False,
-    openWorldHint=True,
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=False,
+    open_world_hint=True,
 )
 # Overwrites stored field values. Repeating the same call changes nothing more.
 UPDATE = ToolAnnotations(
-    readOnlyHint=False,
-    destructiveHint=True,
-    idempotentHint=True,
-    openWorldHint=True,
+    read_only_hint=False,
+    destructive_hint=True,
+    idempotent_hint=True,
+    open_world_hint=True,
 )
 
 # Preserve the original text blocks while also serving the vendor payload in

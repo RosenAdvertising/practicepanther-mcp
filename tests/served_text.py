@@ -71,7 +71,6 @@ def bind_citations(
         for key, value in values.items():
             if value is not ...:
                 validator = Draft202012Validator(properties[key])
-                assert validator.is_valid(value), (
-                    f"{where}: {name} {key}={value!r} is invalid"
-                )
+                message = f"{where}: {name} {key}={value!r} is invalid"
+                assert validator.is_valid(value), message
     return citations

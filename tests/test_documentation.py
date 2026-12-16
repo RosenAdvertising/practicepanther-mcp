@@ -12,6 +12,7 @@ except ImportError:  # Python 3.10
     import tomli as tomllib
 
 from mcp import Client
+from mcp_types import TextContent
 
 from practicepanther_mcp import __version__, credentials, server
 from served_text import bind_citations, tool_schemas
@@ -63,7 +64,7 @@ def test_readme_inventory_matches_discovery():
         p.name: [
             ", ".join(
                 f"`{arg.name}`" + ("" if arg.required else " (optional)")
-                for arg in p.arguments
+                for arg in p.arguments or []
             ),
             p.description,
         ]
@@ -91,7 +92,11 @@ def test_readme_example_replays_on_mcp(offline_vendor):
     result = asyncio.run(replay())
     assert not result.is_error
     assert result.structured_content["result"] == rows
-    assert [json.loads(part.text) for part in result.content] == rows
+    returned = []
+    for part in result.content:
+        assert isinstance(part, TextContent)
+        returned.append(json.loads(part.text))
+    assert returned == rows
     assert offline_vendor.requests == [
         (
             "GET",

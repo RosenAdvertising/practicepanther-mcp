@@ -193,6 +193,7 @@ def offline_vendor(token_env, monkeypatch: pytest.MonkeyPatch) -> OfflineVendor:
 def gold_adapter(offline_vendor: OfflineVendor):
     """Async context manager factory required by the shared contract test."""
     from mcp import Client
+    from mcp_types import TextContent
 
     from practicepanther_mcp import server
 
@@ -212,6 +213,7 @@ def gold_adapter(offline_vendor: OfflineVendor):
                 finally:
                     offline_vendor.failure, offline_vendor.marker = None, ""
                 assert result.is_error
+                assert isinstance(result.content[0], TextContent)
                 return result.content[0].text
 
             yield SimpleNamespace(

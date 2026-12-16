@@ -6,10 +6,23 @@ from collections import Counter
 from unittest.mock import Mock
 
 import pytest
+from mcp_types import CallToolResult, TextContent
 
 from conftest import READ_SAMPLES
 from practicepanther_mcp import server
 from served_text import bind_citations, tool_schemas
+
+
+def _call(name: str, args: dict[str, object]) -> CallToolResult:
+    result = asyncio.run(server.mcp.call_tool(name, args))
+    assert isinstance(result, CallToolResult), name
+    return result
+
+
+def _first_text(result: CallToolResult) -> str:
+    block = result.content[0]
+    assert isinstance(block, TextContent)
+    return block.text
 
 
 def test_annotation_effects_match_each_operation():
@@ -20,6 +33,7 @@ def test_annotation_effects_match_each_operation():
         overwrite = tool.name.startswith("update_") or tool.name == "complete_task"
         assert read or create or overwrite, tool.name
         assert "confirm" not in tool.input_schema["properties"]
+        assert tool.annotations is not None, tool.name
         assert tool.annotations.model_dump(by_alias=True, exclude_unset=True) == {
             "readOnlyHint": read,
             "destructiveHint": overwrite,
@@ -67,7 +81,7 @@ def test_docket_pages_both_overdue_statuses_and_separates_due_today(offline_vend
     for args in overdue:
         args.update(assigned_to_user_id="user-1", due_date_to=start)
         while True:
-            result = asyncio.run(server.mcp.call_tool("list_tasks", args))
+            result = _call("list_tasks", args)
             assert not result.is_error
             data = result.structured_content
             found.extend(row["id"] for row in data["result"] if row["due_date"] < start)
@@ -99,7 +113,7 @@ def test_docket_pages_both_overdue_statuses_and_separates_due_today(offline_vend
             due_date_from=start,
             due_date_to="2026-12-16T23:59:59+07:00",
         )
-        result = asyncio.run(server.mcp.call_tool("list_tasks", args))
+        result = _call("list_tasks", args)
         assert not result.is_error
         due_today.extend(row["id"] for row in result.structured_content["result"])
     assert sorted(due_today) == ["later", "midnight"]
@@ -116,12 +130,13 @@ def test_guide_overdue_calls_and_user_limit(offline_vendor):
         "InProgress",
     }
     for text in (guide, server.mcp.instructions):
+        assert text
         assert "up to 100 users" in text and "list_users" in text
         assert "default 50" in text and "maximum 200" in text
     users = [{"id": str(i)} for i in range(101)]
     offline_vendor.collections["/users"] = users
     assert json.loads(server.users_resource()) == users[:100]
-    rest = asyncio.run(server.mcp.call_tool("list_users", {"skip": 100}))
+    rest = _call("list_users", {"skip": 100})
     assert rest.structured_content == {
         "result": users[100:],
         "meta": {"returned": 1, "requested_limit": 50, "has_more": False},
@@ -134,9 +149,9 @@ def test_guide_overdue_calls_and_user_limit(offline_vendor):
 )
 def test_list_metadata_and_original_content(name, offline_vendor):
     args = READ_SAMPLES[name]
-    result = asyncio.run(server.mcp.call_tool(name, args))
+    result = _call(name, args)
     assert not result.is_error
-    assert result.structured_content["result"] == [json.loads(result.content[0].text)]
+    assert result.structured_content["result"] == [json.loads(_first_text(result))]
     assert result.structured_content["meta"] == {
         "returned": 1,
         "requested_limit": args.get("top"),
@@ -151,18 +166,19 @@ def test_list_preserves_vendor_envelope(monkeypatch, total):
     mock = Mock()
     mock.list_tasks.return_value = payload
     monkeypatch.setattr(server, "_client", lambda: mock)
-    result = asyncio.run(server.mcp.call_tool("list_tasks", {"top": 1}))
+    result = _call("list_tasks", {"top": 1})
     assert result.structured_content["meta"]["has_more"] is (total > 1)
     assert ("next_skip" in result.structured_content["meta"]) == (total > 1)
     assert result.structured_content["result"] == payload
     assert result.structured_content["meta"]["returned"] == 1
-    assert json.loads(result.content[0].text) == payload
+    assert json.loads(_first_text(result)) == payload
 
 
 @pytest.mark.parametrize(
     "kind", ["account", "matter", "task", "event", "primary_contact"]
 )
 def test_reserved_id_rejected_before_request(kind, offline_vendor):
+    args: dict[str, object]
     if kind == "primary_contact":
         name = "create_account"
         field = kind
@@ -172,7 +188,7 @@ def test_reserved_id_rejected_before_request(kind, offline_vendor):
         field = f"{kind}_data"
         args = {f"{kind}_id": "example-1"}
     args[field] = {"id": "other-2"}
-    result = asyncio.run(server.mcp.call_tool(name, args))
+    result = _call(name, args)
     assert result.is_error
-    assert f"VALIDATION_ERROR: Invalid argument '{field}'" in result.content[0].text
+    assert f"VALIDATION_ERROR: Invalid argument '{field}'" in _first_text(result)
     assert not offline_vendor.requests
