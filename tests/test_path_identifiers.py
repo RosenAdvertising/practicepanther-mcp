@@ -27,15 +27,16 @@ CASES = [
 ]
 
 
-def client_and_arguments(method):
-    client = object.__new__(PracticePantherClient)
+def _mock_transport_and_arguments(
+    client: PracticePantherClient, method: str, monkeypatch: pytest.MonkeyPatch
+):
     response = requests.Response()
     response.status_code = 200
     response._content = b'{"id": "normal-id", "success": true}'
     request = Mock(return_value={"id": "normal-id", "success": True})
     send = Mock(return_value=response)
-    client._request = request
-    client._send = send
+    monkeypatch.setattr(client, "_request", request)
+    monkeypatch.setattr(client.session, "request", send)
     kwargs = {}
     for key, param in inspect.signature(getattr(client, method)).parameters.items():
         if param.default is not inspect.Parameter.empty or param.kind in (
@@ -61,7 +62,7 @@ def client_and_arguments(method):
         and PracticePantherClient.__name__ == "CloudTalkClient"
     ):
         kwargs["name"] = "probe"
-    return client, kwargs, request, send
+    return kwargs, request, send
 
 
 @pytest.mark.parametrize(("method", "parameter"), CASES)
@@ -69,8 +70,10 @@ def client_and_arguments(method):
     "value",
     ["", ".", "..", "a/../b", "%2e%2e", "a?b", "a#b", "a\\b", " ", "a\n", None, True],
 )
-def test_invalid_path_id_never_reaches_transport(method, parameter, value):
-    client, kwargs, request, send = client_and_arguments(method)
+def test_invalid_path_id_never_reaches_transport(
+    client, monkeypatch, method, parameter, value
+):
+    kwargs, request, send = _mock_transport_and_arguments(client, method, monkeypatch)
     kwargs[parameter] = value
     with pytest.raises(Exception) as caught:
         getattr(client, method)(**kwargs)
@@ -85,8 +88,10 @@ def test_invalid_path_id_never_reaches_transport(method, parameter, value):
 @pytest.mark.parametrize(
     "value", ["normal-id", "550e8400-e29b-41d4-a716-446655440000", "123", 123]
 )
-def test_normal_path_id_reaches_transport(method, parameter, value):
-    client, kwargs, request, send = client_and_arguments(method)
+def test_normal_path_id_reaches_transport(
+    client, monkeypatch, method, parameter, value
+):
+    kwargs, request, send = _mock_transport_and_arguments(client, method, monkeypatch)
     kwargs[parameter] = value
     getattr(client, method)(**kwargs)
     calls = request.call_args_list + send.call_args_list

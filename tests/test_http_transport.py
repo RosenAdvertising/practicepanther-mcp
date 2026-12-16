@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -87,7 +88,7 @@ async def _serve_requests(
     app,
     *,
     base_url: str = "http://127.0.0.1:9911",
-    requests_spec: list[tuple[str, str, dict[str, str], dict[str, Any]]],
+    requests_spec: Sequence[tuple[str, str, dict[str, str], dict[str, Any] | None]],
 ) -> list[httpx2.Response]:
     """Run each (method, path, headers, json body) request inside one lifespan."""
     async with app.router.lifespan_context(app):
