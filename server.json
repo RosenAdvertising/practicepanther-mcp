@@ -1,0 +1,83 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.rosenadvertising/practicepanther-mcp",
+  "description": "Manage PracticePanther matters, accounts, tasks, events, time and billing records.",
+  "repository": {
+    "url": "https://github.com/RosenAdvertising/practicepanther-mcp",
+    "source": "github"
+  },
+  "version": "0.2.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "practicepanther-mcp",
+      "version": "0.2.0",
+      "transport": {"type": "stdio"},
+      "environmentVariables": [
+        {
+          "name": "PP_CLIENT_ID",
+          "description": "PracticePanther OAuth client ID saved by setup.",
+          "isRequired": true,
+          "isSecret": false
+        },
+        {
+          "name": "PP_CLIENT_SECRET",
+          "description": "PracticePanther OAuth client secret saved by setup.",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "PP_ACCESS_TOKEN",
+          "description": "PracticePanther access token saved by setup.",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "PP_REFRESH_TOKEN",
+          "description": "Rotating PracticePanther refresh token saved by setup.",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "PP_REDIRECT_URI",
+          "description": "Registered OAuth redirect URI.",
+          "isRequired": false,
+          "default": "http://localhost:8123/callback"
+        },
+        {
+          "name": "PP_MCP_CONFIG_DIR",
+          "description": "Directory containing the credential file.",
+          "isRequired": false
+        },
+        {
+          "name": "PRACTICEPANTHER_MCP_TRANSPORT",
+          "description": "Transport mode. Use stdio for this package configuration.",
+          "isRequired": false,
+          "default": "stdio"
+        },
+        {
+          "name": "PRACTICEPANTHER_MCP_HOST",
+          "description": "HTTP bind address when serving HTTP separately.",
+          "isRequired": false,
+          "default": "127.0.0.1"
+        },
+        {
+          "name": "PORT",
+          "description": "HTTP listen port.",
+          "isRequired": false,
+          "default": "8080"
+        },
+        {
+          "name": "PRACTICEPANTHER_MCP_ALLOWED_HOSTS",
+          "description": "Comma-separated HTTP hosts for non-loopback binds.",
+          "isRequired": false
+        },
+        {
+          "name": "PRACTICEPANTHER_MCP_ALLOWED_ORIGINS",
+          "description": "Comma-separated browser origins for HTTP.",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}

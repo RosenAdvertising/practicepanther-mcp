@@ -22,14 +22,44 @@ from practicepanther_mcp import credentials
 BASE_URL = "https://app.practicepanther.com/api/v2"
 TOKEN_URL = "https://app.practicepanther.com/oauth/token"
 
-REAUTH_MESSAGE = (
-    "PracticePanther OAuth refresh failed. Re-run setup with: practicepanther-mcp-setup"
+# Paging and retry limits. Served text and schemas read these constants.
+DEFAULT_TOP = 50
+MAX_TOP = 200
+REQUEST_TIMEOUT_SECONDS = 30
+MAX_RATE_RETRIES = 3
+MAX_RATE_WAIT_SECONDS = 60
+
+# Every expected failure is "CODE: what happened. What to do next."
+MISSING_CREDENTIALS_MESSAGE = (
+    "AUTH_FAILED: PracticePanther credentials are missing. Set PP_CLIENT_ID, "
+    "PP_CLIENT_SECRET, PP_ACCESS_TOKEN and PP_REFRESH_TOKEN, or run "
+    "practicepanther-mcp-setup."
+)
+AUTH_FAILED_MESSAGE = (
+    "AUTH_FAILED: PracticePanther authorization failed. Run "
+    "practicepanther-mcp-setup again before retrying."
+)
+AUTH_REJECTED_MESSAGE = (
+    "AUTH_FAILED: PracticePanther authorization was rejected. Run "
+    "practicepanther-mcp-setup again before retrying."
 )
 ACCESS_DENIED_MESSAGE = (
-    "PracticePanther access denied: the connected account lacks permission for "
-    "this action (or the authorization expired; re-run "
-    "practicepanther-mcp-setup if so)."
+    "PERMISSION_DENIED: The connected PracticePanther account lacks permission "
+    "for this action. Ask a firm administrator for access, or run "
+    "practicepanther-mcp-setup again if the authorization expired."
 )
+UNKNOWN_WRITE_STEP = (
+    "Retry later, and check whether a write completed before repeating it."
+)
+# First path segment of a get-by-ID route -> the list tool that finds valid IDs.
+LOOKUP_TOOLS = {
+    "users": "list_users",
+    "accounts": "list_accounts",
+    "contacts": "list_contacts",
+    "matters": "list_matters",
+    "tasks": "list_tasks",
+    "events": "list_events",
+}
 
 TASK_PRIORITIES = {"Low", "Medium", "High"}
 TASK_STATUSES = {"NotCompleted", "InProgress", "Completed", "Conditional"}
@@ -44,17 +74,17 @@ _TOKEN_REFRESH_LOCK = threading.Lock()
 
 def _path_id(value, parameter: str) -> str:
     """Validate a plain identifier before URL quoting or any HTTP request."""
-    expected = (
-        "a non-empty plain identifier (ASCII letters, digits, -, _, ., ~); not . or .."
-    )
     if (
         isinstance(value, bool)
         or not isinstance(value, (str, int))
         or str(value) in {".", ".."}
         or re.fullmatch(r"[A-Za-z0-9._~-]+", str(value)) is None
     ):
-        message = f"Invalid argument '{parameter}': use {expected}."
-        raise ArgumentError(message)
+        raise ArgumentError(
+            f"VALIDATION_ERROR: Invalid argument '{parameter}'. Use a plain "
+            "identifier of ASCII letters, digits, hyphens, underscores, periods "
+            "or tildes, other than a lone period or two periods."
+        )
     return quote(str(value), safe="")
 
 
@@ -102,6 +132,49 @@ _SAFE_VENDOR_REASONS = {
 }
 
 
+def _not_found_message(path: str) -> str:
+    segment = path.strip("/").split("/", 1)[0].lower()
+    tool = LOOKUP_TOOLS.get(segment)
+    step = (
+        f"Call {tool} to find a valid ID."
+        if tool
+        else "Check the ID against the matching list tool."
+    )
+    return f"NOT_FOUND: PracticePanther has no record for that ID (HTTP 404). {step}"
+
+
+def _rate_limit_message(wait: float, retries: int) -> str:
+    if retries == 0:
+        retried = "and this request was not retried automatically"
+    elif retries == 1:
+        retried = "after 1 automatic retry"
+    else:
+        retried = f"after {retries} automatic retries"
+    return (
+        f"RATE_LIMITED: PracticePanther rate limit reached {retried}. "
+        f"Wait {wait:g} seconds before retrying."
+    )
+
+
+def _status_error(status_code: int, reason: str) -> "VendorRequestError":
+    if status_code in (400, 422):
+        return VendorRequestError(
+            f"VALIDATION_ERROR: PracticePanther rejected the request values "
+            f"(HTTP {status_code}). Check IDs, dates and choices against the tool "
+            "schema before retrying."
+        )
+    if status_code in (405, 501):
+        return VendorRequestError(
+            f"UNSUPPORTED: PracticePanther does not offer this operation for the "
+            f"connected account (HTTP {status_code}). Do this step in PracticePanther, "
+            "or ask PracticePanther support about API access."
+        )
+    return VendorRequestError(
+        f"UPSTREAM_ERROR: PracticePanther request failed (HTTP {status_code}, "
+        f"{reason}). {UNKNOWN_WRITE_STEP}"
+    )
+
+
 def _json_response(resp: requests.Response) -> Any:
     try:
         body = resp.json()
@@ -114,7 +187,8 @@ def _json_response(resp: requests.Response) -> Any:
             },
         )
         raise VendorRequestError(
-            f"PracticePanther request failed (HTTP {resp.status_code}: response was not valid JSON)."
+            "UPSTREAM_ERROR: PracticePanther returned a response that was not "
+            f"valid JSON (HTTP {resp.status_code}). {UNKNOWN_WRITE_STEP}"
         ) from exc
     if not isinstance(body, (dict, list)):
         logger.warning(
@@ -125,7 +199,8 @@ def _json_response(resp: requests.Response) -> Any:
             },
         )
         raise VendorRequestError(
-            f"PracticePanther request failed (HTTP {resp.status_code}: response had an invalid format)."
+            "UPSTREAM_ERROR: PracticePanther returned a response in an "
+            f"unexpected format (HTTP {resp.status_code}). {UNKNOWN_WRITE_STEP}"
         )
     return body
 
@@ -190,7 +265,17 @@ def _validate(value: str, allowed: set[str], field_name: str) -> None:
         )
         valid = ", ".join(sorted(allowed))
         raise ArgumentError(
-            f"Invalid argument '{field_name}'; expected one of: {valid}."
+            f"VALIDATION_ERROR: Invalid argument '{field_name}'. Expected one of "
+            f"{valid}."
+        )
+
+
+def _check_record_fields(fields: dict[str, Any], parameter: str) -> None:
+    """The record ID belongs to the route or is assigned on creation."""
+    if any(key.casefold() == "id" for key in fields):
+        raise ArgumentError(
+            f"VALIDATION_ERROR: Invalid argument '{parameter}'. "
+            "Omit the reserved id field from the object."
         )
 
 
@@ -222,9 +307,7 @@ class PracticePantherClient:
                 "Rejected PracticePanther client initialization: credentials incomplete",
                 extra={"event": "practicepanther_credentials_rejected"},
             )
-            raise MissingCredentialsError(
-                "PracticePanther credentials are missing. Set PP_CLIENT_ID, PP_CLIENT_SECRET, PP_ACCESS_TOKEN, and PP_REFRESH_TOKEN, or run: practicepanther-mcp-setup"
-            )
+            raise MissingCredentialsError(MISSING_CREDENTIALS_MESSAGE)
 
         self.session = requests.Session()
         self.session.headers.update(
@@ -270,7 +353,7 @@ class PracticePantherClient:
                     "client_id": self.creds.client_id,
                     "client_secret": self.creds.client_secret,
                 },
-                timeout=30,
+                timeout=REQUEST_TIMEOUT_SECONDS,
             )
         except requests.Timeout as exc:
             raise TransportError("POST", timed_out=True) from exc
@@ -288,23 +371,15 @@ class PracticePantherClient:
             if resp.status_code == 403:
                 raise ReauthorizationError(ACCESS_DENIED_MESSAGE)
             if resp.status_code in (400, 401):
-                raise ReauthorizationError(
-                    "PracticePanther authorization failed. Re-run setup with: practicepanther-mcp-setup"
-                )
+                raise ReauthorizationError(AUTH_FAILED_MESSAGE)
             if resp.status_code == 429:
                 wait = _retry_after_seconds(resp, 0)
-                raise RateLimitError(
-                    f"PracticePanther rate limit reached. Retry after {wait:g} seconds."
-                )
-            raise VendorRequestError(
-                f"PracticePanther request failed (HTTP {resp.status_code}: {_safe_vendor_reason(resp)})."
-            )
+                raise RateLimitError(_rate_limit_message(wait, 0))
+            raise _status_error(resp.status_code, _safe_vendor_reason(resp))
 
         token_data = _json_response(resp)
         if not isinstance(token_data, dict):
-            raise ReauthorizationError(
-                "PracticePanther authorization failed. Re-run setup with: practicepanther-mcp-setup"
-            )
+            raise ReauthorizationError(AUTH_FAILED_MESSAGE)
         access_token = token_data.get("access_token", "")
         refresh_token = token_data.get("refresh_token", "")
         if not access_token or not refresh_token:
@@ -312,9 +387,7 @@ class PracticePantherClient:
                 "Rejected PracticePanther OAuth refresh: token response was incomplete",
                 extra={"event": "practicepanther_oauth_refresh_rejected"},
             )
-            raise ReauthorizationError(
-                "PracticePanther authorization failed. Re-run setup with: practicepanther-mcp-setup"
-            )
+            raise ReauthorizationError(AUTH_FAILED_MESSAGE)
 
         credentials.save_values(
             {
@@ -346,7 +419,7 @@ class PracticePantherClient:
                 self._url(path),
                 params=params,
                 json=json_body,
-                timeout=30,
+                timeout=REQUEST_TIMEOUT_SECONDS,
             )
         except requests.Timeout as exc:
             raise TransportError(method, timed_out=True) from exc
@@ -365,16 +438,12 @@ class PracticePantherClient:
                     rate_retries=rate_retries,
                     rate_waited=rate_waited,
                 )
-            raise ReauthorizationError(
-                "PracticePanther authorization was rejected. Re-run setup with: practicepanther-mcp-setup"
-            )
+            raise ReauthorizationError(AUTH_REJECTED_MESSAGE)
 
-        if resp.status_code == 429 and rate_retries < 3:
+        if resp.status_code == 429 and rate_retries < MAX_RATE_RETRIES:
             wait = _retry_after_seconds(resp, rate_retries)
-            if rate_waited + wait > 60:
-                raise RateLimitError(
-                    f"PracticePanther rate limit reached. Retry after {wait:g} seconds."
-                )
+            if rate_waited + wait > MAX_RATE_WAIT_SECONDS:
+                raise RateLimitError(_rate_limit_message(wait, rate_retries))
             print(f"Rate limited. Waiting {wait:g}s...", file=sys.stderr)
             time.sleep(wait)
             self._rate_waited = rate_waited + wait
@@ -390,9 +459,7 @@ class PracticePantherClient:
 
         if resp.status_code == 429:
             wait = _retry_after_seconds(resp, rate_retries)
-            raise RateLimitError(
-                f"PracticePanther rate limit reached. Retry after {wait:g} seconds."
-            )
+            raise RateLimitError(_rate_limit_message(wait, rate_retries))
 
         if not resp.ok:
             logger.warning(
@@ -404,18 +471,12 @@ class PracticePantherClient:
             )
             reason = _safe_vendor_reason(resp)
             if resp.status_code == 401:
-                raise ReauthorizationError(
-                    "PracticePanther authorization was rejected. Re-run setup with: practicepanther-mcp-setup"
-                )
+                raise ReauthorizationError(AUTH_REJECTED_MESSAGE)
             if resp.status_code == 403:
                 raise ReauthorizationError(ACCESS_DENIED_MESSAGE)
             if resp.status_code == 404:
-                raise ResourceNotFoundError(
-                    "PracticePanther record was not found (HTTP 404). Check the record ID."
-                )
-            raise VendorRequestError(
-                f"PracticePanther request failed (HTTP {resp.status_code}: {reason})."
-            )
+                raise ResourceNotFoundError(_not_found_message(path))
+            raise _status_error(resp.status_code, reason)
 
         if resp.status_code == 204 or not resp.text:
             return {"success": True}
@@ -439,15 +500,16 @@ class PracticePantherClient:
         return self.put(path, body=body, params={"id": resource_id})
 
     def _odata(
-        self, top: int = 50, skip: int = 0, order_by: str = "id asc"
+        self, top: int = DEFAULT_TOP, skip: int = 0, order_by: str = "id asc"
     ) -> dict[str, Any]:
-        if not 1 <= top <= 200:
+        if not 1 <= top <= MAX_TOP:
             logger.warning(
                 "Rejected PracticePanther list request: top is outside allowed range",
                 extra={"event": "practicepanther_list_validation_rejected"},
             )
             raise ArgumentError(
-                "Invalid argument 'top'; expected an integer from 1 to 200."
+                "VALIDATION_ERROR: Invalid argument 'top'. Expected an integer "
+                f"from 1 to {MAX_TOP}."
             )
         if skip < 0:
             logger.warning(
@@ -455,7 +517,8 @@ class PracticePantherClient:
                 extra={"event": "practicepanther_list_validation_rejected"},
             )
             raise ArgumentError(
-                "Invalid argument 'skip'; expected an integer zero or greater."
+                "VALIDATION_ERROR: Invalid argument 'skip'. Expected an integer "
+                "zero or greater."
             )
         params: dict[str, Any] = {"$top": top, "$skip": skip}
         if order_by:
@@ -469,7 +532,11 @@ class PracticePantherClient:
                 "Rejected PracticePanther update: current resource was not an object",
                 extra={"event": "practicepanther_update_rejected"},
             )
-            raise RuntimeError("PracticePanther update source was not an object")
+            raise VendorRequestError(
+                "UPSTREAM_ERROR: PracticePanther returned the current record in an "
+                "unexpected format. Nothing was written, so read the record again "
+                "before retrying."
+            )
         body = {**current, **overlay}
         return self.put_with_id(path, resource_id, body)
 
@@ -481,7 +548,7 @@ class PracticePantherClient:
     def list_users(
         self,
         email_address: str = "",
-        top: int = 50,
+        top: int = DEFAULT_TOP,
         skip: int = 0,
         order_by: str = "id asc",
     ) -> Any:
@@ -501,7 +568,7 @@ class PracticePantherClient:
         account_tag: str = "",
         created_since: str = "",
         updated_since: str = "",
-        top: int = 50,
+        top: int = DEFAULT_TOP,
         skip: int = 0,
         order_by: str = "id asc",
     ) -> Any:
@@ -536,6 +603,8 @@ class PracticePantherClient:
         tags: list[str] | None = None,
         primary_contact: dict[str, Any] | None = None,
     ) -> Any:
+        if primary_contact is not None:
+            _check_record_fields(primary_contact, "primary_contact")
         body = _compact(
             {
                 "display_name": display_name,
@@ -554,6 +623,7 @@ class PracticePantherClient:
         return self.post("/accounts", body)
 
     def update_account(self, account_id: str, account_data: dict[str, Any]) -> Any:
+        _check_record_fields(account_data, "account_data")
         return self._merge_put(
             "/accounts", _path_id(account_id, "account_id"), account_data
         )
@@ -566,7 +636,7 @@ class PracticePantherClient:
         search_text: str = "",
         status: str = "",
         company_name: str = "",
-        top: int = 50,
+        top: int = DEFAULT_TOP,
         skip: int = 0,
         order_by: str = "id asc",
     ) -> Any:
@@ -595,7 +665,7 @@ class PracticePantherClient:
         search_text: str = "",
         assigned_to_user_id: str = "",
         matter_tag: str = "",
-        top: int = 50,
+        top: int = DEFAULT_TOP,
         skip: int = 0,
         order_by: str = "id asc",
     ) -> Any:
@@ -651,6 +721,7 @@ class PracticePantherClient:
         return self.post("/matters", body)
 
     def update_matter(self, matter_id: str, matter_data: dict[str, Any]) -> Any:
+        _check_record_fields(matter_data, "matter_data")
         if "status" in matter_data:
             _validate(str(matter_data["status"]), MATTER_STATUSES, "status")
         return self._merge_put(
@@ -667,7 +738,7 @@ class PracticePantherClient:
         assigned_to_user_id: str = "",
         due_date_from: str = "",
         due_date_to: str = "",
-        top: int = 50,
+        top: int = DEFAULT_TOP,
         skip: int = 0,
         order_by: str = "id asc",
     ) -> Any:
@@ -719,6 +790,7 @@ class PracticePantherClient:
         return self.post("/tasks", body)
 
     def update_task(self, task_id: str, task_data: dict[str, Any]) -> Any:
+        _check_record_fields(task_data, "task_data")
         if "priority" in task_data:
             _validate(str(task_data["priority"]), TASK_PRIORITIES, "priority")
         if "status" in task_data:
@@ -737,7 +809,7 @@ class PracticePantherClient:
         date_from: str = "",
         date_to: str = "",
         assigned_to_user_id: str = "",
-        top: int = 50,
+        top: int = DEFAULT_TOP,
         skip: int = 0,
         order_by: str = "id asc",
     ) -> Any:
@@ -784,6 +856,7 @@ class PracticePantherClient:
         return self.post("/events", body)
 
     def update_event(self, event_id: str, event_data: dict[str, Any]) -> Any:
+        _check_record_fields(event_data, "event_data")
         return self._merge_put("/events", _path_id(event_id, "event_id"), event_data)
 
     # Notes
@@ -794,7 +867,7 @@ class PracticePantherClient:
         matter_id: str = "",
         date_from: str = "",
         date_to: str = "",
-        top: int = 50,
+        top: int = DEFAULT_TOP,
         skip: int = 0,
         order_by: str = "id asc",
     ) -> Any:
@@ -833,7 +906,7 @@ class PracticePantherClient:
         user_id: str = "",
         date_from: str = "",
         date_to: str = "",
-        top: int = 50,
+        top: int = DEFAULT_TOP,
         skip: int = 0,
         order_by: str = "id asc",
     ) -> Any:
@@ -880,7 +953,7 @@ class PracticePantherClient:
         matter_id: str = "",
         date_from: str = "",
         date_to: str = "",
-        top: int = 50,
+        top: int = DEFAULT_TOP,
         skip: int = 0,
         order_by: str = "id asc",
     ) -> Any:
@@ -932,7 +1005,7 @@ class PracticePantherClient:
         matter_id: str = "",
         date_from: str = "",
         date_to: str = "",
-        top: int = 50,
+        top: int = DEFAULT_TOP,
         skip: int = 0,
         order_by: str = "id asc",
     ) -> Any:
@@ -955,7 +1028,7 @@ class PracticePantherClient:
         matter_id: str = "",
         date_from: str = "",
         date_to: str = "",
-        top: int = 50,
+        top: int = DEFAULT_TOP,
         skip: int = 0,
         order_by: str = "id asc",
     ) -> Any:
@@ -978,7 +1051,7 @@ class PracticePantherClient:
         matter_id: str = "",
         date_from: str = "",
         date_to: str = "",
-        top: int = 50,
+        top: int = DEFAULT_TOP,
         skip: int = 0,
         order_by: str = "id asc",
     ) -> Any:
@@ -1003,7 +1076,7 @@ class PracticePantherClient:
         matter_id: str = "",
         date_from: str = "",
         date_to: str = "",
-        top: int = 50,
+        top: int = DEFAULT_TOP,
         skip: int = 0,
         order_by: str = "id asc",
     ) -> Any:

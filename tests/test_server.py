@@ -6,6 +6,8 @@ from unittest.mock import Mock, call
 
 import pytest
 
+from served_text import bind_citations, tool_schemas
+
 
 EXPECTED_TOOLS = {
     "get_current_user",
@@ -49,6 +51,9 @@ EXPECTED_TOOLS = {
 EXPECTED_RESOURCES = {
     "practicepanther://users",
     "practicepanther://reference-data",
+    "practicepanther://capabilities",
+    "practicepanther://guide/workflows",
+    "practicepanther://reference/safety",
     "practicepanther://security-notes",
 }
 
@@ -81,14 +86,14 @@ def test_registered_tools_have_docstrings_and_typed_parameters():
             )
 
 
-def test_server_registers_exactly_three_resources_and_three_prompts():
+def test_server_registers_exactly_six_resources_and_three_prompts():
     from practicepanther_mcp import server
 
     resources = server.mcp._resource_manager._resources
     prompts = server.mcp._prompt_manager._prompts
 
     assert set(resources) == EXPECTED_RESOURCES
-    assert len(resources) == 3
+    assert len(resources) == 6
     assert not server.mcp._resource_manager._templates
     assert set(prompts) == EXPECTED_PROMPTS
     assert len(prompts) == 3
@@ -160,7 +165,7 @@ def test_reference_data_resource_returns_all_metadata_as_json(
         ),
     ],
 )
-def test_prompts_are_nonempty_and_only_reference_registered_tools(prompt_text) -> None:
+def test_prompts_bind_to_registered_tool_names_and_arguments(prompt_text) -> None:
     from practicepanther_mcp import server
 
     text = prompt_text(server)
@@ -170,4 +175,21 @@ def test_prompts_are_nonempty_and_only_reference_registered_tools(prompt_text) -
 
     assert text.strip()
     assert mentioned_tools
-    assert mentioned_tools <= set(server.mcp._tool_manager._tools)
+    schemas = tool_schemas()
+    assert mentioned_tools <= schemas.keys()
+    assert bind_citations(text, schemas, "prompt")
+
+
+@pytest.mark.parametrize(
+    ("example", "error"),
+    [
+        ('list_tasks(due_before="2026-12-16")', "no parameter"),
+        ('create_matter(name="Dispute")', "needs.*account_id"),
+        ('list_tasks(status="Overdue")', "invalid"),
+        ("list_tasks(top=201)", "invalid"),
+        ('get_matter("matter-1")', "get_matter"),
+    ],
+)
+def test_bad_argument_citations_fail(example, error):
+    with pytest.raises(AssertionError, match=error):
+        bind_citations(example, tool_schemas(), "example")
